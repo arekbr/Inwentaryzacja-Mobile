@@ -36,7 +36,7 @@ _docs_kwargs = {} if not settings.is_production else {
 app = FastAPI(
     title="Inwentaryzacja Mobile API",
     description="Backend dla mobilnej apki Qt Android — identify/similar/exhibits.",
-    version="0.0.6",
+    version="0.0.7",
     **_docs_kwargs,
 )
 

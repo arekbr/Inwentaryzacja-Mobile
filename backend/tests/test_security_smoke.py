@@ -147,7 +147,7 @@ class SecuritySmokeTests(unittest.TestCase):
         openapi = client.get("/openapi.json")
 
         self.assertEqual(health.status_code, 200)
-        self.assertEqual(health.json(), {"status": "ok", "version": "0.0.6"})
+        self.assertEqual(health.json(), {"status": "ok", "version": "0.0.7"})
         self.assertEqual(docs.status_code, 404)
         self.assertEqual(redoc.status_code, 404)
         self.assertEqual(openapi.status_code, 404)
