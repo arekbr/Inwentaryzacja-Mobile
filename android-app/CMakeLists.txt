@@ -37,6 +37,8 @@ qt_add_qml_module(InwentaryzacjaMobile
         qml/SimilarPage.qml
         qml/ExhibitDetailPage.qml
         qml/ExhibitListPage.qml
+        qml/FilterPage.qml
+        qml/PickerPage.qml
 )
 
 target_link_libraries(InwentaryzacjaMobile PRIVATE
