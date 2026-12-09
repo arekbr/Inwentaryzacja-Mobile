@@ -12,7 +12,7 @@ import uuid
 
 logger = logging.getLogger(__name__)
 
-from fastapi import APIRouter, Depends, File, Form, HTTPException, Request, UploadFile, status
+from fastapi import APIRouter, Depends, File, Form, HTTPException, Query, Request, UploadFile, status
 
 from app.auth import require_token
 from app.db import db_cursor, lookup_or_insert
@@ -187,16 +187,71 @@ async def create_exhibit_multipart(
     return _persist_exhibit(meta, processed)
 
 
-_SELECT_LIST = """
-SELECT
-    e.id, e.name,
-    v.name AS vendor, m.name AS model
+# Kolumny sortowania z whitelisty (jak w Inwentaryzacja-Web). Do SQL trafia WYŁĄCZNIE
+# wartość z tego słownika, nigdy tekst od klienta.
+_SORT_COLUMNS = {
+    "name": "e.name",
+    "vendor": "v.name",
+    "model": "m.name",
+    "type": "t.name",
+    "year": "e.production_year",
+    "status": "s.name",
+    "storage": "sp.name",
+}
+
+_FROM_LIST = """
 FROM eksponaty e
+LEFT JOIN types t ON t.id = e.type_id
 LEFT JOIN vendors v ON v.id = e.vendor_id
 LEFT JOIN models m ON m.id = e.model_id
-ORDER BY e.name ASC, e.id ASC
-LIMIT %s OFFSET %s
+LEFT JOIN statuses s ON s.id = e.status_id
+LEFT JOIN storage_places sp ON sp.id = e.storage_place_id
 """
+
+
+def _like_literal(text: str) -> str:
+    """Fraza do LIKE '%…%' z dosłownymi %, _ i \\ (nie jako wieloznaczniki)."""
+    escaped = text.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
+    return f"%{escaped}%"
+
+
+def _build_list_where(
+    q: str | None,
+    type_id: str | None,
+    vendor_id: str | None,
+    status_id: str | None,
+    storage_place_id: str | None,
+    has_photos: bool | None,
+) -> tuple[str, list]:
+    """WHERE dla listy. Fragmenty SQL są stałe; wartości idą wyłącznie jako %s."""
+    where: list[str] = ["1=1"]
+    params: list = []
+
+    phrase = (q or "").strip()
+    if phrase:
+        like = _like_literal(phrase)
+        where.append(
+            "(e.name LIKE %s OR e.description LIKE %s OR e.serial_number LIKE %s"
+            " OR e.part_number LIKE %s OR v.name LIKE %s OR m.name LIKE %s)"
+        )
+        params.extend([like] * 6)
+
+    for column, value in (
+        ("e.type_id", type_id),
+        ("e.vendor_id", vendor_id),
+        ("e.status_id", status_id),
+        ("e.storage_place_id", storage_place_id),
+    ):
+        if value:
+            where.append(f"{column} = %s")
+            params.append(value)
+
+    if has_photos is True:
+        where.append("EXISTS (SELECT 1 FROM photos p WHERE p.eksponat_id = e.id)")
+    elif has_photos is False:
+        where.append("NOT EXISTS (SELECT 1 FROM photos p WHERE p.eksponat_id = e.id)")
+
+    return " AND ".join(where), params
 
 
 @router.get("/exhibits", response_model=ExhibitListResponse)
@@ -205,21 +260,38 @@ def list_exhibits(
     request: Request,
     page: int = 1,
     per_page: int = 50,
+    q: str | None = Query(None, max_length=100, description="Fraza: nazwa, opis, nr seryjny, part number, producent, model"),
+    type_id: str | None = Query(None, max_length=64),
+    vendor_id: str | None = Query(None, max_length=64),
+    status_id: str | None = Query(None, max_length=64),
+    storage_place_id: str | None = Query(None, max_length=64),
+    has_photos: bool | None = None,
+    sort: str = Query("name", pattern="^(name|vendor|model|type|year|status|storage)$"),
+    order: str = Query("asc", pattern="^(asc|desc)$"),
 ) -> ExhibitListResponse:
-    """Lista eksponatów alfabetycznie + miniatury (~400px) pierwszych zdjęć."""
+    """Lista eksponatów (fraza, filtry, sortowanie) + miniatury (~400px) pierwszych zdjęć."""
     if page < 1:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "page musi być >= 1")
     if per_page < 1 or per_page > 100:
         raise HTTPException(status.HTTP_400_BAD_REQUEST, "per_page musi być w 1..100")
 
+    where_sql, params = _build_list_where(q, type_id, vendor_id, status_id, storage_place_id, has_photos)
+    order_col = _SORT_COLUMNS[sort]
+    order_dir = "DESC" if order == "desc" else "ASC"
+
     offset = (page - 1) * per_page
 
     with db_cursor() as cur:
-        cur.execute("SELECT COUNT(*) AS c FROM eksponaty")
+        # where_sql i order_col pochodzą wyłącznie ze stałych w tym module (patrz wyżej).
+        cur.execute(f"SELECT COUNT(*) AS c {_FROM_LIST} WHERE {where_sql}", params)  # noqa: S608  # nosec B608
         total_row = cur.fetchone()
         total = int(total_row["c"]) if total_row else 0
 
-        cur.execute(_SELECT_LIST, (per_page, offset))
+        cur.execute(
+            f"SELECT e.id, e.name, v.name AS vendor, m.name AS model {_FROM_LIST}"  # noqa: S608  # nosec B608
+            f" WHERE {where_sql} ORDER BY {order_col} {order_dir}, e.name ASC, e.id ASC LIMIT %s OFFSET %s",
+            [*params, per_page, offset],
+        )
         rows = cur.fetchall()
 
         thumbs_by_id: dict[str, str] = {}
