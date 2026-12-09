@@ -43,3 +43,11 @@ Fraza obejmuje też producenta i model (na telefonie jedno pole zamiast sześciu
 1. Serwer: parametry + testy. SPRAWDZENIE: `unittest` zielony, `curl` z `q` i filtrem.
 2. Android: fraza + ekran filtrów. SPRAWDZENIE: emulator, zrzuty.
 3. iOS: fraza + ekran filtrów. SPRAWDZENIE: symulator, zrzuty.
+
+## Wynik (2026-12-09)
+
+- Przyrosty 1–3 zrobione: PR #63 (`feature/wyszukiwanie` → `dev`), PR #64 (`dev` → `main`), tag `v0.3.0`.
+- Wydania: backend 0.0.7 (wdrożony), Android 0.3.0 (kod 151, w sprawdzaniu Google Play), iOS 1.1.0 (build 2, w recenzji App Store). Minimum iOS podniesione do 15.0 (wymóg Xcode 27).
+- GOTOWE GDY 1–7: spełnione. Sprawdzone testami (backend 36, Flutter 25), na emulatorze Android 36
+  i na symulatorze iPhone z prawdziwym backendem; wersja wydania Androida uruchomiona z AAB.
+- Poza zakresem bez zmian: filtr po modelu, zapamiętywanie filtrów między uruchomieniami.
