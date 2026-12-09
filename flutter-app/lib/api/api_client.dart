@@ -4,6 +4,7 @@ import 'dart:typed_data';
 
 import 'package:http/http.dart' as http;
 
+import '../browse/exhibit_filters.dart';
 import '../browse/exhibit_list.dart';
 import '../detail/exhibit_detail.dart';
 import '../dictionaries/dict_item.dart';
@@ -157,11 +158,20 @@ class ApiClient {
     return Artefakt.fromJson(json);
   }
 
-  Future<ExhibitListResponse> listExhibits(
-      {required int page, int perPage = 50}) async {
+  /// [query] — fraza (nazwa, opis, nr seryjny, part number, producent, model);
+  /// pusta = bez filtra. Kodowanie znaków (+, &, %) robi `Uri.replace`.
+  Future<ExhibitListResponse> listExhibits({
+    required int page,
+    int perPage = 50,
+    String query = '',
+    ExhibitFilters filters = ExhibitFilters.none,
+  }) async {
+    final phrase = query.trim();
     final uri = _uri('/api/v1/exhibits').replace(queryParameters: {
       'page': page.toString(),
       'per_page': perPage.toString(),
+      if (phrase.isNotEmpty) 'q': phrase,
+      ...filters.toQuery(),
     });
     final r = await _client
         .get(uri, headers: _authHeaders())
