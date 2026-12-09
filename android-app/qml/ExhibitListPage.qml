@@ -128,11 +128,25 @@ Page {
 
     // Pierwsza strona też dopiero po aktywacji (nie w onCompleted): w trakcie animacji wejścia
     // status = Activating, Connections jest wyłączone i szybka odpowiedź przepadała.
+    // Zakrycie listy (Filtry, szczegóły) w trakcie odliczania debounce: nie wysyłaj pod spodem
+    // (odpowiedź by przepadła), tylko przeładuj po powrocie.
+    StackView.onDeactivating: {
+        if (searchDebounce.running) {
+            searchDebounce.stop()
+            page.reloadPending = true
+        }
+    }
+
     StackView.onActivated: {
         if (page.reloadPending) {
             page.reloadPending = false
             page.reload()
-        } else if (page.currentPage === 0 && !page.loading) {
+        } else if (page.loading) {
+            // Zapytanie było w locie, gdy lista była zakryta — odpowiedź mogła przepaść.
+            // Ponów tę samą stronę (nowy rid; stara odpowiedź odpadnie na filtrze rid).
+            page.loading = false
+            page.loadNextPage()
+        } else if (page.currentPage === 0) {
             page.loadNextPage()
         }
     }
