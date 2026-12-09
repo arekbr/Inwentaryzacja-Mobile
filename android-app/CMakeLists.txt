@@ -1,7 +1,7 @@
 cmake_minimum_required(VERSION 3.21)
 
 project(InwentaryzacjaMobile
-    VERSION 0.2.2
+    VERSION 0.3.0
     DESCRIPTION "Mobilna apka Qt Android — katalogowanie eksponatów muzeum"
     LANGUAGES CXX
 )
@@ -37,6 +37,8 @@ qt_add_qml_module(InwentaryzacjaMobile
         qml/SimilarPage.qml
         qml/ExhibitDetailPage.qml
         qml/ExhibitListPage.qml
+        qml/FilterPage.qml
+        qml/PickerPage.qml
 )
 
 target_link_libraries(InwentaryzacjaMobile PRIVATE

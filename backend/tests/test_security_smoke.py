@@ -147,7 +147,7 @@ class SecuritySmokeTests(unittest.TestCase):
         openapi = client.get("/openapi.json")
 
         self.assertEqual(health.status_code, 200)
-        self.assertEqual(health.json(), {"status": "ok", "version": "0.0.6"})
+        self.assertEqual(health.json(), {"status": "ok", "version": "0.0.7"})
         self.assertEqual(docs.status_code, 404)
         self.assertEqual(redoc.status_code, 404)
         self.assertEqual(openapi.status_code, 404)
@@ -815,6 +815,122 @@ class SecuritySmokeTests(unittest.TestCase):
                 headers={"Authorization": f"Bearer {TEST_API_TOKEN}"},
             )
             self.assertEqual(response.status_code, 400, msg=bad)
+
+    # --- wyszukiwanie / filtry / sortowanie (ZADANIA-wyszukiwanie.md) ---
+
+    def _capture_list_queries(self, query_string):
+        """Woła GET /exhibits z fałszywym kursorem; zwraca (response, [(sql, params), ...])."""
+        client = load_test_client()
+        exhibits = importlib.import_module("app.api.exhibits")
+        calls = []
+
+        class FakeCursor:
+            def execute(self, sql, params=None):
+                calls.append((sql, list(params) if params is not None else None))
+
+            def fetchone(self):
+                return {"c": 0}
+
+            def fetchall(self):
+                return []
+
+        @contextmanager
+        def fake_db_cursor():
+            yield FakeCursor()
+
+        with mock.patch.object(exhibits, "db_cursor", fake_db_cursor):
+            response = client.get(
+                f"/api/v1/exhibits?{query_string}",
+                headers={"Authorization": f"Bearer {TEST_API_TOKEN}"},
+            )
+        return response, calls
+
+    def test_list_exhibits_without_filters_keeps_old_behaviour(self):
+        response, calls = self._capture_list_queries("page=1&per_page=50")
+        self.assertEqual(response.status_code, 200)
+        count_sql, count_params = calls[0]
+        list_sql, list_params = calls[1]
+        self.assertIn("COUNT(*)", count_sql)
+        self.assertNotIn("LIKE", count_sql)
+        self.assertEqual(count_params, [])
+        self.assertIn("ORDER BY e.name ASC, e.name ASC, e.id ASC", list_sql)
+        self.assertEqual(list_params, [50, 0])
+
+    def test_list_exhibits_phrase_filters_count_and_list(self):
+        response, calls = self._capture_list_queries("q=%20commodore%20")
+        self.assertEqual(response.status_code, 200)
+        for sql, params in calls[:2]:
+            self.assertIn("e.serial_number LIKE %s", sql)
+            self.assertIn("v.name LIKE %s", sql)
+            self.assertIn("m.name LIKE %s", sql)
+            self.assertEqual(params[:6], ["%commodore%"] * 6)  # spacje obcięte
+
+    def test_list_exhibits_phrase_wildcards_are_literal(self):
+        response, calls = self._capture_list_queries("q=50%25_off")
+        self.assertEqual(response.status_code, 200)
+        self.assertEqual(calls[0][1][0], "%50\\%\\_off%")
+
+    def test_list_exhibits_blank_phrase_is_no_filter(self):
+        response, calls = self._capture_list_queries("q=%20%20%20")
+        self.assertEqual(response.status_code, 200)
+        self.assertNotIn("LIKE", calls[0][0])
+        self.assertEqual(calls[0][1], [])
+
+    def test_list_exhibits_dictionary_filters_and_photos_combine(self):
+        response, calls = self._capture_list_queries(
+            "type_id=t1&vendor_id=v1&status_id=s1&storage_place_id=p1&has_photos=false&q=c64"
+        )
+        self.assertEqual(response.status_code, 200)
+        sql, params = calls[0]
+        for frag in ("e.type_id = %s", "e.vendor_id = %s", "e.status_id = %s",
+                     "e.storage_place_id = %s", "NOT EXISTS (SELECT 1 FROM photos"):
+            self.assertIn(frag, sql)
+        self.assertEqual(params, ["%c64%"] * 6 + ["t1", "v1", "s1", "p1"])
+
+    def test_list_exhibits_has_photos_true(self):
+        _, calls = self._capture_list_queries("has_photos=true")
+        self.assertIn("AND EXISTS (SELECT 1 FROM photos", calls[0][0])
+
+    def test_list_exhibits_sort_and_order_from_whitelist(self):
+        response, calls = self._capture_list_queries("sort=year&order=desc")
+        self.assertEqual(response.status_code, 200)
+        self.assertIn("ORDER BY e.production_year DESC, e.name ASC", calls[1][0])
+
+    def test_list_exhibits_rejects_bad_sort_order_and_long_phrase(self):
+        for bad in ("sort=e.id;DROP", "sort=price", "order=sideways", "q=" + "x" * 101):
+            response, calls = self._capture_list_queries(bad)
+            self.assertEqual(response.status_code, 422, msg=bad)
+            self.assertEqual(calls, [], msg=bad)  # nic nie poszło do bazy
+
+    def test_list_exhibits_total_counts_filtered_rows(self):
+        client = load_test_client()
+        exhibits = importlib.import_module("app.api.exhibits")
+
+        class FakeCursor:
+            def execute(self, sql, params=None):
+                self._mode = "count" if "COUNT(*)" in sql else "list" if "ORDER BY" in sql else "thumbs"
+
+            def fetchone(self):
+                return {"c": 3}
+
+            def fetchall(self):
+                if self._mode == "list":
+                    return [{"id": f"id-{i}", "name": f"C64 {i}", "vendor": "Commodore", "model": None} for i in range(3)]
+                return []
+
+        @contextmanager
+        def fake_db_cursor():
+            yield FakeCursor()
+
+        with mock.patch.object(exhibits, "db_cursor", fake_db_cursor):
+            response = client.get(
+                "/api/v1/exhibits?q=c64",
+                headers={"Authorization": f"Bearer {TEST_API_TOKEN}"},
+            )
+        body = response.json()
+        self.assertEqual(body["total"], 3)
+        self.assertFalse(body["has_more"])
+        self.assertEqual(len(body["results"]), 3)
 
 
 if __name__ == "__main__":
