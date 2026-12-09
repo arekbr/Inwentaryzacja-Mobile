@@ -403,15 +403,25 @@ QString ApiClient::getExhibit(const QString &exhibitId)
     return rid;
 }
 
-QString ApiClient::listExhibits(int page, int perPage)
+QString ApiClient::listExhibits(int page, int perPage, const QVariantMap &filters)
 {
     const QString rid = newRequestId();  // Q-05
-    qInfo() << "[ApiClient] listExhibits rid=" << rid << "page=" << page << "per_page=" << perPage;
+    qInfo() << "[ApiClient] listExhibits rid=" << rid << "page=" << page << "per_page=" << perPage
+            << "filters=" << filters.keys();
     QNetworkRequest req = prepareRequest(QStringLiteral("/api/v1/exhibits"), 15s);
     QUrl url = req.url();
     QUrlQuery q;
     q.addQueryItem("page", QString::number(page));
     q.addQueryItem("per_page", QString::number(perPage));
+    // QUrlQuery oczekuje wartości JUŻ zakodowanych (dok. Qt 6.11) — bez tego fraza
+    // "C++" dotarłaby jako "C  " (plus = spacja po stronie serwera), a "&" rozcięłoby query.
+    for (auto it = filters.constBegin(); it != filters.constEnd(); ++it) {
+        const QString value = it.value().toString().trimmed();
+        if (value.isEmpty())
+            continue;
+        q.addQueryItem(QString::fromLatin1(QUrl::toPercentEncoding(it.key())),
+                       QString::fromLatin1(QUrl::toPercentEncoding(value)));
+    }
     url.setQuery(q);
     req.setUrl(url);
 
@@ -425,6 +435,36 @@ QString ApiClient::listExhibits(int page, int perPage)
                 emit exhibitListError(rid, QStringLiteral("Zła odpowiedź"));
             } else {
                 emit exhibitListResult(rid, doc.object().toVariantMap());
+            }
+        }
+        reply->deleteLater();
+    });
+    return rid;
+}
+
+QString ApiClient::fetchDictionary(const QString &slug)
+{
+    const QString rid = newRequestId();  // Q-05
+    static const QStringList allowed = {QStringLiteral("types"), QStringLiteral("vendors"),
+                                        QStringLiteral("statuses"), QStringLiteral("storage-places")};
+    if (!allowed.contains(slug)) {
+        QMetaObject::invokeMethod(this,
+            [this, rid, slug]() { emit dictionaryError(rid, QStringLiteral("Nieznany słownik: ") + slug); },
+            Qt::QueuedConnection);
+        return rid;
+    }
+    qInfo() << "[ApiClient] fetchDictionary rid=" << rid << slug;
+    QNetworkRequest req = prepareRequest(QStringLiteral("/api/v1/dictionaries/") + slug, 10s);
+    QNetworkReply *reply = m_nam->get(req);
+    connect(reply, &QNetworkReply::finished, this, [this, reply, rid]() {
+        if (reply->error() != QNetworkReply::NoError) {
+            emit dictionaryError(rid, formatNetworkError(reply));
+        } else {
+            const QJsonDocument doc = QJsonDocument::fromJson(reply->readAll());
+            if (!doc.isArray()) {
+                emit dictionaryError(rid, QStringLiteral("Zła odpowiedź"));
+            } else {
+                emit dictionaryResult(rid, doc.array().toVariantList());
             }
         }
         reply->deleteLater();

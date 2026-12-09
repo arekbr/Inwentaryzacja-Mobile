@@ -27,6 +27,21 @@ Page {
     // to forward scrolling do znalezienia konkretnego, wiec OK).
     readonly property int maxItems: 500
 
+    // Wyszukiwanie (ZADANIA-wyszukiwanie.md): fraza z pola + stan z FilterPage
+    property string searchText: ""
+    property var filterState: ({ typeId: "", typeName: "", vendorId: "", vendorName: "",
+                                 statusId: "", statusName: "", placeId: "", placeName: "",
+                                 hasPhotos: "", sort: "name", order: "asc" })
+    // Ustawiane przez FilterPage; przeładowanie dopiero po powrocie na wierzch, bo Connections
+    // niżej słucha tylko aktywnej strony — odpowiedź w trakcie animacji by przepadła.
+    property bool reloadPending: false
+    readonly property int activeFilterCount:
+        (filterState.typeId !== "" ? 1 : 0) + (filterState.vendorId !== "" ? 1 : 0)
+        + (filterState.statusId !== "" ? 1 : 0) + (filterState.placeId !== "" ? 1 : 0)
+        + (filterState.hasPhotos !== "" ? 1 : 0)
+    readonly property bool sortChanged: filterState.sort !== "name" || filterState.order !== "asc"
+    readonly property bool filtering: searchText.trim() !== "" || activeFilterCount > 0
+
     ListModel { id: itemsModel }
 
     Connections {
@@ -64,17 +79,166 @@ Page {
         }
     }
 
+    function queryFilters() {
+        const f = page.filterState
+        return {
+            q: page.searchText,
+            type_id: f.typeId, vendor_id: f.vendorId, status_id: f.statusId,
+            storage_place_id: f.placeId, has_photos: f.hasPhotos,
+            sort: f.sort, order: f.order
+        }
+    }
+
     function loadNextPage() {
         if (page.loading || !page.hasMore) return
         page.loading = true
-        page.currentListRid = apiClient.listExhibits(page.currentPage + 1, page.pageSize)  // Q-05
+        page.currentListRid = apiClient.listExhibits(page.currentPage + 1, page.pageSize,
+                                                     page.queryFilters())  // Q-05
     }
 
-    Component.onCompleted: loadNextPage()
+    // Nowe kryteria = lista od zera. Odpowiedź na stare zapytanie odpadnie na filtrze rid.
+    function reload() {
+        searchDebounce.stop()
+        itemsModel.clear()
+        page.currentPage = 0
+        page.totalCount = 0
+        page.hasMore = true
+        page.errorMsg = ""
+        page.loading = false
+        page.currentListRid = ""
+        page.loadNextPage()
+    }
+
+    function openFilters() {
+        // bez tego pole odzyskuje fokus po powrocie i klawiatura zasłania wyniki
+        searchInput.focus = false
+        Qt.inputMethod.hide()
+        const fp = stack.push("FilterPage.qml", page.filterState)
+        fp.applied.connect(function (state) {
+            page.filterState = state
+            page.reloadPending = true
+        })
+    }
+
+    Timer {
+        id: searchDebounce
+        interval: 400
+        onTriggered: page.reload()
+    }
+
+    // Pierwsza strona też dopiero po aktywacji (nie w onCompleted): w trakcie animacji wejścia
+    // status = Activating, Connections jest wyłączone i szybka odpowiedź przepadała.
+    // Zakrycie listy (Filtry, szczegóły) w trakcie odliczania debounce: nie wysyłaj pod spodem
+    // (odpowiedź by przepadła), tylko przeładuj po powrocie.
+    StackView.onDeactivating: {
+        if (searchDebounce.running) {
+            searchDebounce.stop()
+            page.reloadPending = true
+        }
+    }
+
+    StackView.onActivated: {
+        if (page.reloadPending) {
+            page.reloadPending = false
+            page.reload()
+        } else if (page.loading) {
+            // Zapytanie było w locie, gdy lista była zakryta — odpowiedź mogła przepaść.
+            // Ponów tę samą stronę (nowy rid; stara odpowiedź odpadnie na filtrze rid).
+            page.loading = false
+            page.loadNextPage()
+        } else if (page.currentPage === 0) {
+            page.loadNextPage()
+        }
+    }
 
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
+
+        // Pasek wyszukiwania: fraza + przycisk filtrów
+        Rectangle {
+            Layout.fillWidth: true
+            Layout.preferredHeight: 60
+            color: "#1a1a1a"
+
+            RowLayout {
+                anchors.fill: parent
+                anchors.leftMargin: 8
+                anchors.rightMargin: 8
+                spacing: 8
+
+                // Rectangle + TextInput zamiast TextField (landmine 2: mikroskopijny tekst na Fusion)
+                Rectangle {
+                    Layout.fillWidth: true
+                    implicitHeight: 44
+                    color: "white"
+                    radius: 6
+                    border.color: searchInput.activeFocus ? "#00bcd4" : "#888"
+                    border.width: searchInput.activeFocus ? 2 : 1
+
+                    TextInput {
+                        id: searchInput
+                        anchors.fill: parent
+                        anchors.leftMargin: 12
+                        anchors.rightMargin: 40
+                        verticalAlignment: TextInput.AlignVCenter
+                        font.pixelSize: 16
+                        color: "black"
+                        clip: true
+                        inputMethodHints: Qt.ImhNoPredictiveText | Qt.ImhNoAutoUppercase
+                        // displayText, nie text: `text` nie zawiera słowa, które klawiatura
+                        // jeszcze składa (Gboard ignoruje ImhNoPredictiveText) — dok. Qt 6.11
+                        onDisplayTextChanged: {
+                            page.searchText = displayText
+                            searchDebounce.restart()
+                        }
+                        onAccepted: {
+                            Qt.inputMethod.hide()
+                            page.reload()
+                        }
+                    }
+                    Label {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.left: parent.left
+                        anchors.leftMargin: 12
+                        visible: searchInput.displayText === ""
+                        text: "Szukaj: nazwa, opis, nr seryjny…"
+                        color: "#999"
+                        font.pixelSize: 15
+                    }
+                    Label {
+                        anchors.verticalCenter: parent.verticalCenter
+                        anchors.right: parent.right
+                        anchors.rightMargin: 12
+                        visible: searchInput.displayText !== ""
+                        text: "×"   // U+00D7; „✕” nie ma w czcionce Androida (prostokąt)
+                        color: "#666"
+                        font.pixelSize: 26
+                        MouseArea {
+                            anchors.fill: parent
+                            anchors.margins: -10
+                            onClicked: searchInput.clear()  // czyści też tekst składany przez klawiaturę
+                        }
+                    }
+                }
+
+                Rectangle {
+                    implicitWidth: 92
+                    implicitHeight: 44
+                    radius: 6
+                    color: filterTap.pressed ? "#0097a7"
+                         : (page.activeFilterCount > 0 || page.sortChanged ? "#00bcd4" : "#333")
+                    Label {
+                        anchors.centerIn: parent
+                        text: page.activeFilterCount > 0 ? "Filtry (" + page.activeFilterCount + ")" : "Filtry"
+                        color: page.activeFilterCount > 0 || page.sortChanged ? "black" : "white"
+                        font.pixelSize: 14
+                        font.bold: true
+                    }
+                    MouseArea { id: filterTap; anchors.fill: parent; onClicked: page.openFilters() }
+                }
+            }
+        }
 
         // Header bar — licznik + status
         Rectangle {
@@ -91,9 +255,10 @@ Page {
                 spacing: 8
 
                 Label {
-                    text: page.totalCount > 0
-                        ? itemsModel.count + " / " + page.totalCount
-                        : (page.loading ? "Ładuję…" : "—")
+                    text: page.loading && page.totalCount === 0 ? "Ładuję…"
+                        : page.filtering ? "Znaleziono: " + page.totalCount
+                        : page.totalCount > 0 ? itemsModel.count + " / " + page.totalCount
+                        : "—"
                     color: "white"
                     font.pixelSize: 13
                     font.bold: true
@@ -268,7 +433,7 @@ Page {
             Label {
                 anchors.centerIn: parent
                 visible: itemsModel.count === 0 && !page.loading && page.errorMsg === ""
-                text: "Brak eksponatów"
+                text: page.filtering ? "Brak wyników" : "Brak eksponatów"
                 color: "#666"
                 font.pixelSize: 16
             }

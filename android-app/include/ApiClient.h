@@ -45,8 +45,15 @@ public:
     /// GET /api/v1/exhibits/{id} — pełny eksponat + pierwsze zdjęcie 800px base64.
     Q_INVOKABLE QString getExhibit(const QString &exhibitId);
 
-    /// GET /api/v1/exhibits?page=N&per_page=M — paginowana lista alfabetycznie.
-    Q_INVOKABLE QString listExhibits(int page = 1, int perPage = 50);
+    /// GET /api/v1/exhibits?page=N&per_page=M[&filtry] — paginowana lista.
+    /// @param filters opcjonalne: q, type_id, vendor_id, status_id, storage_place_id,
+    ///        has_photos ("true"/"false"), sort, order. Puste wartości są pomijane.
+    Q_INVOKABLE QString listExhibits(int page = 1, int perPage = 50,
+                                     const QVariantMap &filters = {});
+
+    /// GET /api/v1/dictionaries/{slug} — slug: types, vendors, statuses, storage-places.
+    /// Wynik → dictionaryResult(list map {id, name}).
+    Q_INVOKABLE QString fetchDictionary(const QString &slug);
 
 signals:
     /// @param requestId UUID z metody zwracajcego ten request (Q-05)
@@ -74,6 +81,10 @@ signals:
     /// @param info {results, total, page, per_page, has_more}
     void exhibitListResult(const QString &requestId, const QVariantMap &info);
     void exhibitListError(const QString &requestId, const QString &message);
+
+    /// @param items lista map {id, name}, posortowana po nazwie przez backend
+    void dictionaryResult(const QString &requestId, const QVariantList &items);
+    void dictionaryError(const QString &requestId, const QString &message);
 
     /// C-D09 wariant A: emitted gdy QUALSIWIEK request dostal 401.
     /// Token API jest sessional na Androidzie (nie persystuje przez kill — security

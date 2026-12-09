@@ -1,6 +1,7 @@
+import 'dart:async';
 import 'dart:convert';
 
-import 'package:flutter/widgets.dart';
+import 'package:flutter/cupertino.dart';
 import 'package:flutter_riverpod/flutter_riverpod.dart';
 import 'package:flutter_secure_storage/flutter_secure_storage.dart';
 import 'package:flutter_test/flutter_test.dart';
@@ -15,7 +16,8 @@ import 'package:shared_preferences/shared_preferences.dart';
 const _ready = HealthInfo(status: HealthStatus.ok, message: 'OK');
 
 /// Próbka w kształcie odpowiedzi `ExhibitListResponse` z backendu.
-http.Response _page(int page, List<String> names, {required bool hasMore}) =>
+http.Response _page(int page, List<String> names,
+        {required bool hasMore, int total = 3}) =>
     http.Response.bytes(
       utf8.encode(jsonEncode({
         'results': [
@@ -28,7 +30,7 @@ http.Response _page(int page, List<String> names, {required bool hasMore}) =>
               'thumbnail_b64': null,
             },
         ],
-        'total': 3,
+        'total': total,
         'page': page,
         'per_page': 50,
         'has_more': hasMore,
@@ -151,5 +153,174 @@ void main() {
     await _settle(tester);
 
     expect(find.textContaining('Bardzo długa'), findsOneWidget);
+  });
+
+  // --- wyszukiwanie / filtry (ZADANIA-wyszukiwanie.md) ---
+
+  testWidgets('fraza: jedno zapytanie z q po przerwie w pisaniu', (tester) async {
+    final queries = <Map<String, String>>[];
+    await _openBrowse(tester, MockClient((request) async {
+      queries.add(request.url.queryParameters);
+      final q = request.url.queryParameters['q'];
+      return q == null
+          ? _page(1, ['Amiga 500', 'Atari ST', 'VIC-20'], hasMore: false)
+          : _page(1, ['Amiga 500'], hasMore: false, total: 1);
+    }));
+
+    await tester.enterText(find.byKey(const Key('browse-search')), 'ami');
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.enterText(find.byKey(const Key('browse-search')), 'amiga');
+    await tester.pump(const Duration(milliseconds: 450));
+    await _settle(tester);
+
+    final withQ = queries.where((q) => q.containsKey('q')).toList();
+    expect(withQ.length, 1, reason: 'debounce: „ami” nie poszło osobno');
+    expect(withQ.single['q'], 'amiga');
+    expect(withQ.single['page'], '1');
+    expect(find.text('Znaleziono: 1'), findsOneWidget);
+    expect(find.text('Atari ST'), findsNothing);
+  });
+
+  testWidgets('spóźniona odpowiedź starszej frazy nie nadpisuje nowszej', (tester) async {
+    final slow = Completer<http.Response>();
+    await _openBrowse(tester, MockClient((request) async {
+      final q = request.url.queryParameters['q'];
+      if (q == 'atari') return slow.future;
+      if (q == 'amiga') return _page(1, ['Amiga 500'], hasMore: false, total: 1);
+      return _page(1, ['Amiga 500', 'Atari ST'], hasMore: false);
+    }));
+
+    await tester.enterText(find.byKey(const Key('browse-search')), 'atari');
+    await tester.pump(const Duration(milliseconds: 450));
+    await tester.enterText(find.byKey(const Key('browse-search')), 'amiga');
+    await tester.pump(const Duration(milliseconds: 450));
+    await _settle(tester);
+    slow.complete(_page(1, ['Atari ST'], hasMore: false, total: 1));
+    await _settle(tester);
+
+    expect(find.text('Amiga 500'), findsOneWidget);
+    expect(find.text('Atari ST'), findsNothing);
+  });
+
+  testWidgets('fraza bez trafień: „Brak wyników”', (tester) async {
+    await _openBrowse(tester, MockClient((request) async {
+      return request.url.queryParameters.containsKey('q')
+          ? _page(1, const [], hasMore: false, total: 0)
+          : _page(1, ['Amiga 500'], hasMore: false);
+    }));
+
+    await tester.enterText(find.byKey(const Key('browse-search')), 'zzz');
+    await tester.testTextInput.receiveAction(TextInputAction.search);
+    await _settle(tester);
+
+    expect(find.text('Brak wyników'), findsOneWidget);
+  });
+
+  testWidgets('filtr producenta: vendor_id w zapytaniu i licznik na przycisku', (tester) async {
+    final queries = <Map<String, String>>[];
+    await _openBrowse(tester, MockClient((request) async {
+      if (request.url.path.endsWith('/dictionaries/vendors')) {
+        return http.Response.bytes(
+          utf8.encode(jsonEncode([
+            {'id': 'v-atari', 'name': 'Atari'},
+            {'id': 'v-cbm', 'name': 'Commodore'},
+          ])),
+          200,
+          headers: {'content-type': 'application/json'},
+        );
+      }
+      queries.add(request.url.queryParameters);
+      return _page(1, ['Amiga 500'], hasMore: false, total: 1);
+    }));
+
+    await tester.tap(find.byKey(const Key('browse-filters')));
+    await _settle(tester);
+    await tester.tap(find.text('Producent'));
+    await _settle(tester);
+    await tester.tap(find.text('Commodore'));
+    await _settle(tester);
+    expect(find.text('Commodore'), findsOneWidget); // wybór widać na ekranie filtrów
+    await tester.tap(find.text('Malejąco'));
+    await tester.pump();
+    await tester.tap(find.text('Pokaż wyniki'));
+    await _settle(tester);
+
+    final last = queries.last;
+    expect(last['vendor_id'], 'v-cbm');
+    expect(last['order'], 'desc');
+    expect(last['page'], '1');
+    expect(find.text(' 1'), findsOneWidget); // licznik aktywnych filtrów
+    expect(find.text('Znaleziono: 1'), findsOneWidget);
+  });
+
+  testWidgets('wycofanie z filtrów strzałką nie przeładowuje listy', (tester) async {
+    var calls = 0;
+    await _openBrowse(tester, MockClient((request) async {
+      calls++;
+      return _page(1, ['Amiga 500'], hasMore: false);
+    }));
+    final before = calls;
+
+    await tester.tap(find.byKey(const Key('browse-filters')));
+    await _settle(tester);
+    await tester.tap(find.byType(CupertinoNavigationBarBackButton));
+    await _settle(tester);
+
+    expect(calls, before);
+  });
+
+  test('fraza z + i & dociera do serwera bez przekłamań', () async {
+    late Uri seen;
+    final api = ApiClient(
+      baseUrl: 'https://test.invalid',
+      token: 't',
+      client: MockClient((request) async {
+        seen = request.url;
+        return _page(1, const [], hasMore: false, total: 0);
+      }),
+    );
+    await api.listExhibits(page: 1, query: '  C++ & 50%  ');
+    expect(seen.queryParameters['q'], 'C++ & 50%');
+    expect(seen.queryParameters.containsKey('type_id'), isFalse);
+  });
+
+  testWidgets('największy tekst: ekran filtrów się nie rozsypuje', (tester) async {
+    tester.view.physicalSize = const Size(1179, 2556);
+    tester.view.devicePixelRatio = 3;
+    tester.platformDispatcher.textScaleFactorTestValue = 3.12;
+    addTearDown(tester.view.reset);
+    addTearDown(tester.platformDispatcher.clearAllTestValues);
+
+    SharedPreferences.setMockInitialValues({});
+    FlutterSecureStorage.setMockInitialValues({});
+    final api = ApiClient(
+      baseUrl: 'https://test.invalid',
+      token: 't',
+      client: MockClient((request) async {
+        return _page(1, ['Amiga 500'], hasMore: false);
+      }),
+    );
+    await tester.pumpWidget(
+      ProviderScope(
+        overrides: [
+          healthProvider.overrideWith((ref) async => _ready),
+          apiClientProvider.overrideWith((ref) => api),
+        ],
+        child: const InwentaryzacjaApp(),
+      ),
+    );
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.ensureVisible(find.text('Przeglądaj bazę'));
+    await tester.pump(const Duration(milliseconds: 100));
+    await tester.tap(find.text('Przeglądaj bazę'));
+    await _settle(tester);
+    expect(find.byKey(const Key('browse-search')), findsOneWidget);
+    expect(tester.takeException(), isNull);
+
+    await tester.tap(find.byKey(const Key('browse-filters')));
+    await _settle(tester);
+
+    expect(find.text('Producent'), findsOneWidget);
+    expect(tester.takeException(), isNull);
   });
 }
